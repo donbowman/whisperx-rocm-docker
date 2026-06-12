@@ -37,11 +37,13 @@ RUN git clone --recursive https://github.com/OpenNMT/CTranslate2.git && \
           -DCMAKE_INSTALL_PREFIX=/opt/ctranslate2 .. && \
     make -j$(nproc) install
 
+
 # 3. Build Python Wheel
 RUN apt-get update && apt-get install -y python3-pip python3-dev
 RUN pip install --break-system-packages pybind11 setuptools wheel
 RUN cd /src/CTranslate2/python && \
     CTRANSLATE2_ROOT=/opt/ctranslate2 python3 setup.py bdist_wheel --dist-dir /opt/wheels
+
 
 # Stage 2: Final Runtime
 FROM rocm/pytorch:rocm7.2_ubuntu24.04_py3.12_pytorch_release_2.10.0
@@ -49,7 +51,7 @@ FROM rocm/pytorch:rocm7.2_ubuntu24.04_py3.12_pytorch_release_2.10.0
 ENV DEBIAN_FRONTEND=noninteractive
 # Install OpenBLAS and system libraries paralin recommends
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ffmpeg git libnuma1 libopenblas-dev && \
+    ffmpeg git libnuma1 libopenblas-dev pybind11-dev pkg-config cmake libavdevice-dev libavfilter-dev && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # CRITICAL: Force system ROCm libraries over PyTorch's internal ones and include CTranslate2 libs
@@ -59,11 +61,37 @@ ENV CTRANSLATE2_ROOT=/opt/ctranslate2
 COPY --from=builder /opt/ctranslate2 /opt/ctranslate2
 COPY --from=builder /opt/wheels /opt/wheels
 
+RUN git clone --recursive https://github.com/meta-pytorch/torchcodec /src/torchcodec
+RUN : \
+    pip install --break-system-packages pybind11 setuptools wheel && \
+    echo ==== && \
+    ls -al /src && \
+    echo ==== && \
+    ls -al /src/torchcodec && \
+    echo ==== && \
+    cd /src/torchcodec && \
+    git checkout v0.10.0 && \
+    type python3 && \
+    ls -al /opt && \
+    ls -al setup.py  && \
+    env I_CONFIRM_THIS_IS_NOT_A_LICENSE_VIOLATION=1 python3 setup.py bdist_wheel && \
+    echo ==== && \
+    ls -al dist && \
+    cp dist/*whl /opt/wheels && \
+    /opt/venv/bin/python3 -m pip install dist/*whl && \
+    echo ==== && \
+    cd / && \
+    rm -rf /src/torchcodec
+
 # 1. Install NumPy 2.1+ and your custom-built CTranslate2 wheel
 # 2. Prevent pip from pulling CUDA PyTorch from PyPI by pinning ROCm ecosystem versions
 RUN /opt/venv/bin/python3 -c "import torch; print(f'torch=={torch.__version__.split(\"+\")[0]}')" > /opt/constraints.txt && \
     /opt/venv/bin/python3 -c "import torchvision; print(f'torchvision=={torchvision.__version__.split(\"+\")[0]}')" >> /opt/constraints.txt && \
     /opt/venv/bin/python3 -c "import torchaudio; print(f'torchaudio=={torchaudio.__version__.split(\"+\")[0]}')" >> /opt/constraints.txt && \
+    /opt/venv/bin/python3 -c "import torchcodec; print(f'torchcodec=={torchcodec.__version__.split(\"+\")[0]}')" >> /opt/constraints.txt && \
+    echo === && \
+    cat /opt/constraints.txt && \
+    echo === && \
     /opt/venv/bin/python3 -m pip install -c /opt/constraints.txt --no-cache-dir "numpy>=2.1.0" && \
     /opt/venv/bin/python3 -m pip install -c /opt/constraints.txt --no-cache-dir /opt/wheels/*.whl && \
     /opt/venv/bin/python3 -m pip install -c /opt/constraints.txt --no-cache-dir \
@@ -100,11 +128,13 @@ print('Models successfully baked into image!');\
         echo "No HF_TOKEN provided during build, models will be downloaded at runtime instead."; \
     fi
 
-# Environment Tuning for Strix Halo (gfx1151)
-ENV HSA_OVERRIDE_GFX_VERSION=11.5.1
-ENV AMDGPU_TARGETS=gfx1151
+
+# Environment Tuning for Strix Halo (gfx1100)
+ENV HSA_OVERRIDE_GFX_VERSION=11.0.0
+ENV AMDGPU_TARGETS=gfx1100
 ENV HSA_ENABLE_SDMA=0
 
 WORKDIR /app
 # We use paralin's advice: import torch/torchvision explicitly at the start
-ENTRYPOINT ["/opt/venv/bin/python3", "-c", "import torch; import torchvision; from whisperx.__main__ import cli; cli()"]
+#ENTRYPOINT ["/opt/venv/bin/python3", "-c", "import torch; import torchvision; from whisperx.__main__ import cli; cli()"]
+ENTRYPOINT ["/opt/venv/bin/whisperx"]
